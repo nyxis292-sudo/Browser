@@ -3,18 +3,22 @@ package com.browser.app;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.DownloadManager;
+import android.app.role.RoleManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Message;
+import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -46,7 +50,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class MainActivity extends Activity {
-    private static final int BG = 0xFF1B1B1D, BTN = 0xFF2D2D30, STROKE = 0xFF444444, FG = 0xFFEEEEEE;
+    private static final int FG = 0xFFEEEEEE;
     private static final int MP = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WC = ViewGroup.LayoutParams.WRAP_CONTENT;
     private static final String DESKTOP_UA =
@@ -79,12 +83,25 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         dp = getResources().getDisplayMetrics().density;
-        getWindow().setStatusBarColor(BG);
-        getWindow().setNavigationBarColor(BG);
-        desktop = getSharedPreferences("browser", MODE_PRIVATE).getBoolean("desktop", true);
+        SharedPreferences sp = getSharedPreferences("browser", MODE_PRIVATE);
+        desktop = sp.getBoolean("desktop", true);
         buildUi();
         restoreTabs();
+        if (b == null) handleIntent(getIntent());
         if (tabs.isEmpty()) newTab(null, true);
+
+        // Lần đầu mở app: xin đặt làm trình duyệt mặc định
+        if (!sp.getBoolean("asked_default", false)) {
+            sp.edit().putBoolean("asked_default", true).apply();
+            if (!isDefaultBrowser()) content.post(this::askDefaultBrowser);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIntent(intent);
     }
 
     @Override
@@ -126,28 +143,71 @@ public class MainActivity extends Activity {
         if (hasFocus && customView != null) applyImmersive();
     }
 
-    // ------------------------------------------------------------------ giao diện
+    // ------------------------------------------------------------------ trình duyệt mặc định / link từ app khác
 
-    private GradientDrawable box() {
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(BTN);
-        g.setStroke(Math.max(1, (int) dp), STROKE);
-        return g;
+    private void handleIntent(Intent in) {
+        if (in == null || !Intent.ACTION_VIEW.equals(in.getAction())) return;
+        Uri d = in.getData();
+        if (d == null) return;
+        String sc = d.getScheme();
+        if (!"http".equals(sc) && !"https".equals(sc)) return;
+        String url = d.toString();
+        if (active != null && active.url.isEmpty() && active.pending == null) {
+            active.url = url;
+            setLabel(active, url);
+            urlBar.setText(url);
+            active.web.loadUrl(url);
+        } else {
+            newTab(url, true);
+        }
     }
+
+    private boolean isDefaultBrowser() {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                RoleManager rm = (RoleManager) getSystemService(Context.ROLE_SERVICE);
+                return rm != null && rm.isRoleHeld(RoleManager.ROLE_BROWSER);
+            }
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("http://www.example.com"));
+            ResolveInfo ri = getPackageManager().resolveActivity(i, PackageManager.MATCH_DEFAULT_ONLY);
+            return ri != null && ri.activityInfo != null
+                    && getPackageName().equals(ri.activityInfo.packageName);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void askDefaultBrowser() {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                RoleManager rm = (RoleManager) getSystemService(Context.ROLE_SERVICE);
+                if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_BROWSER)
+                        && !rm.isRoleHeld(RoleManager.ROLE_BROWSER)) {
+                    startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_BROWSER), 1);
+                    return;
+                }
+            }
+            startActivity(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
+        } catch (Exception ignored) {
+        }
+    }
+
+    // ------------------------------------------------------------------ giao diện (chỉ chữ, không nền)
 
     private Button btn(String text, int hDp, View.OnClickListener l) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
         b.setTextColor(FG);
-        b.setTextSize(14);
+        b.setTextSize(15);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
         b.setMinHeight(0);
         b.setMinimumHeight(0);
-        int p = (int) (8 * dp);
+        int p = (int) (10 * dp);
         b.setPadding(p, 0, p, 0);
-        b.setBackground(box());
+        b.setBackground(null);
         b.setStateListAnimator(null);
         b.setOnClickListener(l);
         b.setLayoutParams(new LinearLayout.LayoutParams(WC, (int) (hDp * dp)));
@@ -157,7 +217,6 @@ public class MainActivity extends Activity {
     private void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG);
 
         HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
@@ -191,7 +250,7 @@ public class MainActivity extends Activity {
         urlBar.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         urlBar.setImeOptions(EditorInfo.IME_ACTION_GO);
         urlBar.setSelectAllOnFocus(true);
-        urlBar.setBackground(box());
+        urlBar.setBackground(null);
         int p = (int) (8 * dp);
         urlBar.setPadding(p, 0, p, 0);
         urlBar.setOnEditorActionListener((v, actionId, e) -> {
@@ -205,13 +264,18 @@ public class MainActivity extends Activity {
         });
         bar.addView(urlBar, new LinearLayout.LayoutParams(0, (int) (40 * dp), 1f));
 
-        bar.addView(btn("mở", 40, v -> {
-            if (active != null && !active.url.isEmpty()) openExternal(Uri.parse(active.url));
-        }));
         deskBtn = btn("mt", 40, v -> toggleDesktop());
         deskBtn.setTypeface(null, desktop ? Typeface.BOLD : Typeface.NORMAL);
+        // Giữ lâu nút "mt" để đặt lại trình duyệt mặc định
+        deskBtn.setOnLongClickListener(v -> {
+            if (isDefaultBrowser()) {
+                Toast.makeText(this, "Đã là trình duyệt mặc định", Toast.LENGTH_SHORT).show();
+            } else {
+                askDefaultBrowser();
+            }
+            return true;
+        });
         bar.addView(deskBtn);
-        bar.addView(btn("Go", 40, v -> go()));
         root.addView(bar, new LinearLayout.LayoutParams(MP, WC));
 
         content = new FrameLayout(this);
@@ -379,7 +443,7 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setSaveFormData(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-        w.setBackgroundColor(BG);
+        w.setBackgroundColor(Color.TRANSPARENT);
         applyMode(t);
 
         w.setWebViewClient(new WebViewClient() {
